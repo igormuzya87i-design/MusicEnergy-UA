@@ -397,14 +397,17 @@ class MainActivity : Activity() {
             if (requestCode == pickCover) scrollToFolderSection()
             return
         }
+        if (requestCode == pickDraftCover) {
+            val uri = data?.data
+            if (uri == null) return
+            persistReadPermission(uri, data.flags)
+            draftFolderCover = uri.toString()
+            draftCoverLabel?.text = "ФОТО ОБРАНО"
+            draftCoverLabel?.setTextColor(gold)
+            return
+        }
         if (data == null) {
-            if (requestCode == pickDraftCover) {
-                val uri = data.data ?: return
-                persistReadPermission(uri, data.flags)
-                draftFolderCover = uri.toString()
-                draftCoverLabel?.text = "ФОТО ОБРАНО"
-                draftCoverLabel?.setTextColor(gold)
-            } else if (requestCode == pickAudio) {
+            if (requestCode == pickAudio) {
                 Toast.makeText(this, "Не вдалося отримати вибрані пісні", Toast.LENGTH_LONG).show()
             }
             return

@@ -45,18 +45,20 @@ import kotlin.math.min
 import kotlin.math.sin
 
 class MainActivity : Activity() {
-    private val gold = Color.rgb(212, 175, 55)
-    private val goldLight = Color.rgb(123, 92, 28)
-    private val backgroundGold = Color.rgb(212, 175, 55)
-    private val surfaceGold = Color.rgb(238, 220, 166)
-    private val ink = Color.rgb(36, 27, 8)
-    private val deleteRed = Color.rgb(170, 25, 20)
+    private val gold = Color.rgb(255, 204, 74)
+    private val goldLight = Color.rgb(255, 224, 133)
+    private val backgroundGold = Color.rgb(43, 31, 17)
+    private val surfaceGold = Color.rgb(58, 42, 22)
+    private val ink = Color.rgb(255, 224, 133)
+    private val deleteRed = Color.rgb(220, 82, 70)
     private val tracks = mutableListOf<Track>()
     private val folders = mutableListOf<Folder>()
     private var player: MediaPlayer? = null
     private var currentUri: String? = null
     private var currentFolder: String? = null
     private var coverTarget: String? = null
+    private var draftFolderCover: String? = null
+    private var draftCoverLabel: TextView? = null
     private var seeking = false
     private var shuffleEnabled = false
     private var repeatEnabled = false
@@ -64,6 +66,7 @@ class MainActivity : Activity() {
     private lateinit var nowPlaying: TextView
     private lateinit var disc: AlbumDiscView
     private lateinit var playButton: TextView
+    private lateinit var favoriteButton: TextView
     private lateinit var progress: SeekBar
     private lateinit var timeLabel: TextView
     private lateinit var spectrum: SpectrumView
@@ -71,6 +74,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val pickAudio = 10
     private val pickCover = 11
+    private val pickDraftCover = 12
 
     data class Track(
         val uri: String,
@@ -102,8 +106,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(153, 117, 34)
-        window.navigationBarColor = Color.rgb(153, 117, 34)
+        window.statusBarColor = Color.rgb(35, 25, 12)
+        window.navigationBarColor = Color.rgb(35, 25, 12)
         loadState()
         buildUi()
         render()
@@ -180,7 +184,7 @@ class MainActivity : Activity() {
         }
         content.addView(
             banner,
-            LinearLayout.LayoutParams(-1, dp(190))
+            LinearLayout.LayoutParams(-1, dp(150))
         )
         content.addView(
             text("ТВОЯ МУЗИКА • ТВОЇ ПРАВИЛА", 12f, ink, true).apply {
@@ -193,7 +197,7 @@ class MainActivity : Activity() {
         disc = AlbumDiscView(this)
         content.addView(
             disc,
-            LinearLayout.LayoutParams(dp(150), dp(150)).apply {
+            LinearLayout.LayoutParams(dp(210), dp(210)).apply {
                 topMargin = dp(8)
             }
         )
@@ -218,8 +222,8 @@ class MainActivity : Activity() {
 
         val playerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = background(Color.rgb(176, 137, 40), 18)
+            setPadding(dp(14), dp(8), dp(14), dp(12))
+            background = background(Color.rgb(49, 37, 20), 18)
         }
         val timeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -268,6 +272,19 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(dp(54), dp(52)).apply { leftMargin = dp(4); rightMargin = dp(4) }
         )
         controls.addView(playerControl("＋", "Додати пісні", { chooseAudio() }), LinearLayout.LayoutParams(dp(39), dp(46)))
+        controls.addView(
+            playerControl("♡", "Додати пісню в обране") {
+                val track = currentTrack()
+                if (track == null) {
+                    Toast.makeText(this, "Спочатку оберіть пісню", Toast.LENGTH_SHORT).show()
+                } else {
+                    track.favorite = !track.favorite
+                    saveState()
+                    render()
+                }
+            }.also { favoriteButton = it },
+            LinearLayout.LayoutParams(dp(39), dp(46)).apply { leftMargin = dp(4); rightMargin = dp(4) }
+        )
         controls.addView(playerControl("⏭", "Наступна пісня", { next() }), LinearLayout.LayoutParams(dp(39), dp(46)))
         controls.addView(playerControl("↻", "Повторювати пісню", {
             repeatEnabled = !repeatEnabled
@@ -365,6 +382,14 @@ class MainActivity : Activity() {
         startActivityForResult(intent, pickCover)
     }
 
+    private fun chooseDraftFolderCover() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        startActivityForResult(Intent.createChooser(intent, "Обкладинка папки"), pickDraftCover)
+    }
+
     @Deprecated("Use Activity Result APIs in a future update")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -373,7 +398,13 @@ class MainActivity : Activity() {
             return
         }
         if (data == null) {
-            if (requestCode == pickAudio) {
+            if (requestCode == pickDraftCover) {
+                val uri = data.data ?: return
+                persistReadPermission(uri, data.flags)
+                draftFolderCover = uri.toString()
+                draftCoverLabel?.text = "ФОТО ОБРАНО"
+                draftCoverLabel?.setTextColor(gold)
+            } else if (requestCode == pickAudio) {
                 Toast.makeText(this, "Не вдалося отримати вибрані пісні", Toast.LENGTH_LONG).show()
             }
             return
@@ -459,26 +490,49 @@ class MainActivity : Activity() {
     }
 
     private fun addFolder() {
+        draftFolderCover = null
         val input = EditText(this).apply {
             hint = "Наприклад: Улюблені пісні"
             setSingleLine(true)
         }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(4))
+        }
+        form.addView(
+            text("Назва папки", 12f, ink, true),
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }
+        )
+        form.addView(
+            input,
+            LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(12) }
+        )
+        draftCoverLabel = text("ФОТО НЕ ОБРАНО", 12f, ink, true).apply { gravity = Gravity.CENTER }
+        form.addView(
+            draftCoverLabel,
+            LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) }
+        )
+        form.addView(
+            action("＋ ОБРАТИ ФОТО ПАПКИ", { chooseDraftFolderCover() }, gold, ink, 13f),
+            LinearLayout.LayoutParams(-1, dp(46))
+        )
         AlertDialog.Builder(this)
-            .setTitle("Створити папку")
-            .setView(input)
-            .setPositiveButton("Створити") { _, _ ->
+            .setTitle("Нова папка")
+            .setView(form)
+            .setPositiveButton("ЗБЕРЕГТИ ПАПКУ") { _, _ ->
                 val name = input.text.toString().trim()
                 when {
                     name.isEmpty() -> Toast.makeText(this, "Введіть назву папки", Toast.LENGTH_SHORT).show()
                     folders.any { it.name.equals(name, ignoreCase = true) } ->
                         Toast.makeText(this, "Така папка вже є", Toast.LENGTH_SHORT).show()
+                    draftFolderCover.isNullOrBlank() ->
+                        Toast.makeText(this, "Оберіть фото для папки", Toast.LENGTH_SHORT).show()
                     else -> {
-                        folders.add(Folder(name))
+                        folders.add(Folder(name, draftFolderCover!!))
                         currentFolder = name
                         saveState()
                         render()
                         scrollToFolderSection()
-                        chooseFolderCover(folders.last())
                     }
                 }
             }
@@ -801,6 +855,7 @@ class MainActivity : Activity() {
     private fun updatePlaybackControls() {
         val isPlaying = player?.isPlaying == true
         playButton.text = if (isPlaying) "Ⅱ" else "▶"
+        favoriteButton.text = if (currentTrack()?.favorite == true) "♥" else "♡"
         disc.setSpinning(isPlaying)
         spectrum.setPlaying(isPlaying)
     }
@@ -934,9 +989,9 @@ class MainActivity : Activity() {
             strokeWidth = 2f * density
             color = Color.argb(105, 255, 225, 125)
         }
-        private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(212, 175, 55) }
+        private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 204, 74) }
         private val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(212, 175, 55)
+            color = Color.rgb(255, 204, 74)
             textAlign = Paint.Align.CENTER
             textSize = 48f * density
         }
@@ -1033,17 +1088,18 @@ class MainActivity : Activity() {
     }
 
     private class SpectrumView(activity: Activity) : View(activity) {
-        private val bars = 24
-        private val segments = 8
+        private val bars = 16
+        private val segments = 9
         private val segmentColors = intArrayOf(
-            Color.rgb(255, 75, 55),
-            Color.rgb(255, 133, 45),
-            Color.rgb(255, 194, 55),
-            Color.rgb(184, 220, 55),
-            Color.rgb(72, 205, 118),
-            Color.rgb(40, 190, 205),
-            Color.rgb(62, 132, 245),
-            Color.rgb(173, 82, 225)
+            Color.rgb(179, 126, 28),
+            Color.rgb(201, 150, 44),
+            Color.rgb(224, 178, 57),
+            Color.rgb(242, 195, 70),
+            Color.rgb(255, 210, 82),
+            Color.rgb(255, 220, 112),
+            Color.rgb(255, 229, 145),
+            Color.rgb(255, 205, 92),
+            Color.rgb(240, 184, 55)
         )
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var phase = 0f

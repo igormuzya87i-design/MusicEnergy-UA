@@ -167,7 +167,7 @@ class MainActivity : Activity() {
                         bottomInset = insets.systemWindowInsetBottom
                     }
                 }
-                view.setPadding(dp(18), topInset + dp(12), dp(18), bottomInset + dp(18))
+                view.setPadding(0, topInset + dp(12), 0, bottomInset + dp(18))
                 insets
             }
         }
@@ -179,12 +179,12 @@ class MainActivity : Activity() {
 
         val banner = ImageView(this).apply {
             setImageResource(R.drawable.music_banner)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.CENTER_CROP
             contentDescription = "MusicEnergy.UA — українські пісні"
         }
         content.addView(
             banner,
-            LinearLayout.LayoutParams(-1, dp(150))
+            LinearLayout.LayoutParams(-1, dp(210))
         )
         content.addView(
             text("ТВОЯ МУЗИКА • ТВОЇ ПРАВИЛА", 12f, ink, true).apply {
@@ -626,27 +626,39 @@ class MainActivity : Activity() {
     }
 
     private fun addFolderChip(label: String, folder: String?) {
-        val chip = action(
-            label,
-            { currentFolder = folder; render() },
-            if (currentFolder == folder) gold else surfaceGold,
-            ink,
-            12f
-        )
-        chip.setPadding(dp(10), dp(8), dp(10), dp(8))
         val item = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val folderInfo = folders.find { it.name == folder }
         if (folderInfo != null) {
-            val cover = AlbumDiscView(this).apply { setCover(folderInfo.cover) }
-            item.addView(cover, LinearLayout.LayoutParams(dp(28), dp(28)).apply {
-                leftMargin = dp(4)
-                rightMargin = dp(4)
+            val coverView = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageURI(Uri.parse(folderInfo.cover))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { currentFolder = folder; render() }
+                background = GradientDrawable().apply {
+                    setColor(surfaceGold)
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(dp(if (currentFolder == folder) 3 else 1), if (currentFolder == folder) gold else goldLight)
+                }
+                contentDescription = folderInfo.name
+            }
+            item.addView(coverView, LinearLayout.LayoutParams(dp(52), dp(52)).apply {
+                rightMargin = dp(6)
             })
+        } else {
+            val chip = action(
+                label,
+                { currentFolder = folder; render() },
+                if (currentFolder == folder) gold else surfaceGold,
+                ink,
+                12f
+            )
+            chip.setPadding(dp(10), dp(8), dp(10), dp(8))
+            item.addView(chip, LinearLayout.LayoutParams(-2, -2))
         }
-        item.addView(chip, LinearLayout.LayoutParams(-2, -2))
         if (folder != null && folder != FAVORITES) {
             item.addView(
                 smallAction("×", {
@@ -674,6 +686,12 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(9), dp(8), dp(7), dp(8))
             background = background(surfaceGold, 15)
+            if (track.uri == currentUri) {
+                foreground = GradientDrawable().apply {
+                    setStroke(dp(3), gold)
+                    cornerRadius = dp(15).toFloat()
+                }
+            }
         }
         val cover = AlbumDiscView(this).apply {
             setCover(track.cover)
@@ -1001,6 +1019,7 @@ class MainActivity : Activity() {
         private var bitmap: Bitmap? = null
         private var bitmapShader: BitmapShader? = null
         private var rotationAnimator: ObjectAnimator? = null
+        private var coverRotation = 0f
 
         fun setCover(value: String?) {
             val key = value?.takeIf { it.isNotBlank() } ?: DEFAULT_COVER_KEY
@@ -1023,7 +1042,7 @@ class MainActivity : Activity() {
 
         fun setSpinning(spinning: Boolean) {
             if (spinning && rotationAnimator == null) {
-                rotationAnimator = ObjectAnimator.ofFloat(this, View.ROTATION, 0f, 360f).apply {
+                rotationAnimator = ObjectAnimator.ofFloat(this, "coverRotation", 0f, 360f).apply {
                     duration = 7000
                     repeatCount = ValueAnimator.INFINITE
                     interpolator = LinearInterpolator()
@@ -1032,8 +1051,14 @@ class MainActivity : Activity() {
             } else if (!spinning) {
                 rotationAnimator?.cancel()
                 rotationAnimator = null
-                rotation = 0f
+                coverRotation = 0f
+                invalidate()
             }
+        }
+
+        fun setCoverRotation(value: Float) {
+            coverRotation = value
+            invalidate()
         }
 
         private fun decodeCover(value: String): Bitmap? {
@@ -1074,12 +1099,18 @@ class MainActivity : Activity() {
                     postTranslate(cx - coverRadius - dx, cy - coverRadius - dy)
                 })
                 coverPaint.shader = shader
+                canvas.save()
+                canvas.rotate(coverRotation, cx, cy)
                 canvas.drawCircle(cx, cy, coverRadius, coverPaint)
+                canvas.restore()
                 coverPaint.shader = null
             } else {
                 discPaint.color = Color.rgb(113, 85, 25)
+                canvas.save()
+                canvas.rotate(coverRotation, cx, cy)
                 canvas.drawCircle(cx, cy, coverRadius, discPaint)
                 canvas.drawText("♫", cx, cy + placeholderPaint.textSize * 0.35f, placeholderPaint)
+                canvas.restore()
             }
             for (ring in 0..3) {
                 canvas.drawCircle(cx, cy, radius * (0.25f + ring * 0.14f), ringPaint)

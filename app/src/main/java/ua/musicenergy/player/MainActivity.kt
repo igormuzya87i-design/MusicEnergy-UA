@@ -1,173 +1,966 @@
 package ua.musicenergy.player
 
+import android.animation.ValueAnimator
+import android.animation.ObjectAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.BitmapShader
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.animation.LinearInterpolator
-import android.widget.*
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.min
+import kotlin.math.sin
 
 class MainActivity : Activity() {
-    private val gold = Color.rgb(255, 196, 45)
-    private val blue = Color.rgb(5, 28, 90)
+    private val gold = Color.rgb(255, 195, 35)
+    private val goldLight = Color.rgb(255, 224, 120)
+    private val navy = Color.rgb(6, 25, 73)
+    private val navyLight = Color.rgb(15, 48, 112)
     private val tracks = mutableListOf<Track>()
     private val folders = mutableListOf<Folder>()
     private var player: MediaPlayer? = null
-    private var current = -1
-    private var currentFolder = "Усі пісні"
-    private lateinit var list: LinearLayout
-    private lateinit var now: TextView
-    private lateinit var disc: TextView
-    private lateinit var play: Button
-    private lateinit var root: LinearLayout
+    private var currentUri: String? = null
+    private var currentFolder: String? = null
+    private var coverTarget: String? = null
+    private var seeking = false
+    private lateinit var content: LinearLayout
+    private lateinit var nowPlaying: TextView
+    private lateinit var disc: AlbumDiscView
+    private lateinit var playButton: TextView
+    private lateinit var progress: SeekBar
+    private lateinit var timeLabel: TextView
+    private lateinit var spectrum: SpectrumView
+    private val handler = Handler(Looper.getMainLooper())
     private val pickAudio = 10
     private val pickCover = 11
 
-    data class Track(val uri: String, val name: String, var folder: String = "Усі пісні", var favorite: Boolean = false)
+    data class Track(
+        val uri: String,
+        val name: String,
+        var folder: String = "",
+        var favorite: Boolean = false,
+        var cover: String = ""
+    )
+
     data class Folder(val name: String, var cover: String = "")
+
+    private val progressUpdater = object : Runnable {
+        override fun run() {
+            val active = player
+            if (active != null) {
+                if (!seeking) {
+                    try {
+                        progress.max = active.duration.coerceAtLeast(1)
+                        progress.progress = active.currentPosition
+                        timeLabel.text = "${formatTime(active.currentPosition)} / ${formatTime(active.duration)}"
+                    } catch (e: IllegalStateException) {
+                        Log.w("MusicEnergy", "Player progress is not ready", e)
+                    }
+                }
+                handler.postDelayed(this, 500)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = navy
+        window.navigationBarColor = navy
         loadState()
         buildUi()
         render()
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun label(text: String, size: Float = 16f): TextView = TextView(this).apply {
-        this.text = text; textSize = size; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-    }
-    private fun button(text: String, action: () -> Unit) = Button(this).apply {
-        this.text = text; setTextColor(Color.BLACK); setBackgroundColor(gold); setOnClickListener { action() }
-    }
-    private fun buildUi() {
-        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(18), dp(14), dp(12)); setBackgroundColor(blue) }
-        val title = label("♫ MusicEnergy.UA ♫", 27f).apply { setTextColor(gold); typeface = Typeface.DEFAULT_BOLD }
-        root.addView(title, LinearLayout.LayoutParams(-1, dp(58)))
-        root.addView(label("УКРАЇНСЬКІ ПІСНІ • ОФЛАЙН", 12f), LinearLayout.LayoutParams(-1, dp(28)))
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        actions.addView(button("＋ Пісні") { chooseAudio() }, LinearLayout.LayoutParams(0, dp(50), 1f))
-        actions.addView(button("＋ Папка") { addFolder() }, LinearLayout.LayoutParams(0, dp(50), 1f))
-        root.addView(actions)
-        val folderRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        folderRow.addView(button("Усі пісні") { currentFolder = "Усі пісні"; render() }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        folderRow.addView(button("♥ Обрані") { currentFolder = "♥ Обрані"; render() }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        root.addView(folderRow)
-        val folderScroll = HorizontalScrollView(this)
-        val folderBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        folders.forEach { f -> folderBar.addView(button(f.name) { currentFolder = f.name; render() }) }
-        folderScroll.addView(folderBar); root.addView(folderScroll, LinearLayout.LayoutParams(-1, dp(48)))
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this); scroll.addView(list)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        val playerPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(4)) }
-        disc = label("♫", 48f).apply { setTextColor(gold); setBackgroundColor(Color.rgb(8, 55, 140)) }
-        playerPanel.addView(disc, LinearLayout.LayoutParams(dp(112), dp(112)))
-        now = label("Оберіть пісню", 14f)
-        playerPanel.addView(now, LinearLayout.LayoutParams(-1, dp(34)))
-        val eq = label("▂ ▄ ▆ ▇ ▅ ▃ ▆ ▄ ▇ ▅ ▂", 25f).apply { setTextColor(gold) }
-        playerPanel.addView(eq, LinearLayout.LayoutParams(-1, dp(38)))
-        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        controls.addView(button("⏮") { previous() })
-        play = button("▶") { togglePlay() }; controls.addView(play)
-        controls.addView(button("⏭") { next() })
-        controls.addView(button("Поділитися") { shareCurrent() })
-        playerPanel.addView(controls)
-        root.addView(playerPanel)
-        setContentView(root)
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun background(color: Int, radiusDp: Int = 16): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+        }
+
+    private fun text(
+        value: String,
+        size: Float,
+        color: Int = Color.WHITE,
+        bold: Boolean = false
+    ): TextView = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        gravity = Gravity.CENTER_VERTICAL
+        if (bold) typeface = Typeface.create("sans-serif", Typeface.BOLD)
     }
 
+    private fun action(
+        value: String,
+        action: () -> Unit,
+        color: Int = gold,
+        textColor: Int = Color.rgb(30, 25, 12),
+        size: Float = 15f
+    ): TextView = text(value, size, textColor, true).apply {
+        gravity = Gravity.CENTER
+        setPadding(dp(13), dp(9), dp(13), dp(9))
+        background = background(color, 14)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { action() }
+    }
+
+    private fun buildUi() {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(navy)
+            clipToPadding = false
+            setOnApplyWindowInsetsListener { view, insets ->
+                val topInset: Int
+                val bottomInset: Int
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                    topInset = bars.top
+                    bottomInset = bars.bottom
+                } else {
+                    @Suppress("DEPRECATION")
+                    run {
+                        topInset = insets.systemWindowInsetTop
+                        bottomInset = insets.systemWindowInsetBottom
+                    }
+                }
+                view.setPadding(dp(18), topInset + dp(12), dp(18), bottomInset + dp(18))
+                insets
+            }
+        }
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        scroll.addView(content, ScrollView.LayoutParams(-1, -2))
+
+        val banner = ImageView(this).apply {
+            setImageResource(R.drawable.music_banner)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "MusicEnergy.UA — українські пісні"
+        }
+        content.addView(
+            banner,
+            LinearLayout.LayoutParams(-1, dp(220))
+        )
+        content.addView(
+            text("ТВОЯ МУЗИКА • ТВОЇ ПРАВИЛА", 12f, goldLight, true).apply {
+                gravity = Gravity.CENTER
+                letterSpacing = 0.12f
+            },
+            LinearLayout.LayoutParams(-1, dp(30))
+        )
+
+        disc = AlbumDiscView(this)
+        content.addView(
+            disc,
+            LinearLayout.LayoutParams(dp(190), dp(190)).apply {
+                topMargin = dp(15)
+            }
+        )
+        nowPlaying = text("Оберіть пісню", 17f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(8), dp(4), dp(3))
+        }
+        content.addView(nowPlaying, LinearLayout.LayoutParams(-1, -2))
+        content.addView(
+            action("＋ ДОДАТИ ОБКЛАДИНКУ", { chooseCoverForCurrentTrack() }, navyLight, goldLight, 12f),
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(7) }
+        )
+
+        spectrum = SpectrumView(this)
+        content.addView(
+            spectrum,
+            LinearLayout.LayoutParams(-1, dp(54)).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(2)
+            }
+        )
+
+        val playerCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = background(navyLight, 18)
+        }
+        val timeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        timeLabel = text("0:00 / 0:00", 11f, goldLight)
+        timeRow.addView(timeLabel, LinearLayout.LayoutParams(dp(78), -2))
+        progress = SeekBar(this).apply {
+            progressTintList = android.content.res.ColorStateList.valueOf(gold)
+            thumbTintList = android.content.res.ColorStateList.valueOf(goldLight)
+            max = 1
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(seekBar: SeekBar) {
+                    seeking = true
+                }
+                override fun onStopTrackingTouch(seekBar: SeekBar) {
+                    try {
+                        player?.seekTo(seekBar.progress)
+                    } catch (e: IllegalStateException) {
+                        Log.w("MusicEnergy", "Could not seek in current track", e)
+                    }
+                    seeking = false
+                }
+                override fun onProgressChanged(seekBar: SeekBar, value: Int, fromUser: Boolean) = Unit
+            })
+        }
+        timeRow.addView(progress, LinearLayout.LayoutParams(0, dp(42), 1f))
+        playerCard.addView(timeRow)
+
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        controls.addView(action("⏮", { previous() }, navy, goldLight, 21f))
+        controls.addView(
+            action("▶", { togglePlay() }, gold, navy, 21f).also { playButton = it },
+            LinearLayout.LayoutParams(dp(62), dp(52)).apply { leftMargin = dp(15); rightMargin = dp(15) }
+        )
+        controls.addView(action("⏭", { next() }, navy, goldLight, 21f))
+        controls.addView(action("↗", { shareCurrent() }, navy, goldLight, 21f).apply {
+            contentDescription = "Поділитися піснею"
+        })
+        playerCard.addView(controls)
+        content.addView(
+            playerCard,
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        )
+
+        val libraryHeading = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(17), 0, dp(8))
+        }
+        libraryHeading.addView(
+            text("МОЯ МУЗИКА", 17f, gold, true),
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        libraryHeading.addView(action("＋ Пісні", { chooseAudio() }, gold, navy, 13f))
+        content.addView(libraryHeading, LinearLayout.LayoutParams(-1, -2))
+
+        val folderActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        folderActions.addView(
+            action("＋ Нова папка", { addFolder() }, navyLight, goldLight, 13f)
+        )
+        content.addView(folderActions, LinearLayout.LayoutParams(-1, -2))
+        val folderScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        folderStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        folderScroll.addView(folderStrip)
+        content.addView(folderScroll, LinearLayout.LayoutParams(-1, dp(48)))
+
+        selectedFolderTools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        content.addView(selectedFolderTools, LinearLayout.LayoutParams(-1, -2))
+
+        songList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(5), 0, dp(18))
+        }
+        content.addView(songList, LinearLayout.LayoutParams(-1, -2))
+        setContentView(scroll)
+    }
+
+    private lateinit var folderStrip: LinearLayout
+    private lateinit var selectedFolderTools: LinearLayout
+    private lateinit var songList: LinearLayout
+
     private fun chooseAudio() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "audio/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }
-        startActivityForResult(i, pickAudio)
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "audio/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        startActivityForResult(intent, pickAudio)
     }
-    private fun chooseCover(folder: String) {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }
-        pendingCover = folder; startActivityForResult(i, pickCover)
+
+    private fun chooseCoverForCurrentTrack() {
+        val track = currentTrack()
+        if (track == null) {
+            Toast.makeText(this, "Спочатку оберіть пісню", Toast.LENGTH_SHORT).show()
+            return
+        }
+        coverTarget = "track:${track.uri}"
+        chooseCover()
     }
-    private var pendingCover = ""
+
+    private fun chooseFolderCover(folder: Folder) {
+        coverTarget = "folder:${folder.name}"
+        chooseCover()
+    }
+
+    private fun chooseCover() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        startActivityForResult(intent, pickCover)
+    }
+
     @Deprecated("Use Activity Result APIs in a future update")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) return
         if (requestCode == pickAudio) {
-            val found = mutableListOf<Uri>()
-            data.clipData?.let { clip -> for (i in 0 until clip.itemCount) found.add(clip.getItemAt(i).uri) }
-            data.data?.let { if (found.isEmpty()) found.add(it) }
-            found.forEach { uri ->
-                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Музичний файл"
-                if (tracks.none { it.uri == uri.toString() }) tracks.add(Track(uri.toString(), name))
+            val selected = mutableListOf<Uri>()
+            data.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) selected.add(clip.getItemAt(i).uri)
             }
-            saveState(); render()
+            data.data?.let { if (selected.isEmpty()) selected.add(it) }
+            selected.forEach { uri ->
+                persistReadPermission(uri, data.flags)
+                val value = uri.toString()
+                if (tracks.none { it.uri == value }) {
+                    tracks.add(Track(value, displayName(uri)))
+                }
+            }
+            saveState()
+            render()
+            Toast.makeText(this, "Додано пісень: ${selected.size}", Toast.LENGTH_SHORT).show()
         } else if (requestCode == pickCover) {
-            try { contentResolver.takePersistableUriPermission(data.data!!, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
-            folders.find { it.name == pendingCover }?.cover = data.data.toString(); saveState(); render()
+            val uri = data.data ?: return
+            persistReadPermission(uri, data.flags)
+            when (val target = coverTarget) {
+                null -> Unit
+                else -> when {
+                    target.startsWith("track:") -> {
+                        val key = target.removePrefix("track:")
+                        tracks.find { it.uri == key }?.cover = uri.toString()
+                        if (currentUri == key) disc.setCover(uri.toString())
+                    }
+                    target.startsWith("folder:") -> {
+                        val name = target.removePrefix("folder:")
+                        folders.find { it.name == name }?.cover = uri.toString()
+                    }
+                }
+            }
+            coverTarget = null
+            saveState()
+            render()
         }
     }
-    private fun addFolder() {
-        val input = EditText(this).apply { hint = "Назва папки" }
-        AlertDialog.Builder(this).setTitle("Нова музична папка").setView(input).setPositiveButton("Створити") { _, _ ->
-            val n = input.text.toString().trim(); if (n.isNotEmpty() && folders.none { it.name == n }) { folders.add(Folder(n)); currentFolder = n; saveState(); render(); chooseCover(n) }
-        }.setNegativeButton("Скасувати", null).show()
-    }
-    private fun render() {
-        list.removeAllViews()
-        tracks.forEachIndexed { index, t ->
-            if (currentFolder == "♥ Обрані" && !t.favorite) return@forEachIndexed
-            if (currentFolder != "Усі пісні" && currentFolder != "♥ Обрані" && t.folder != currentFolder) return@forEachIndexed
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            val name = TextView(this).apply { text = t.name; setTextColor(Color.WHITE); textSize = 14f; setPadding(dp(8), dp(12), dp(4), dp(12)); setOnClickListener { startTrack(index) } }
-            row.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(button(if (t.favorite) "♥" else "♡") { t.favorite = !t.favorite; saveState(); render() })
-            row.addView(button("＋") { showFolderPicker(index) })
-            row.addView(button("▶") { startTrack(index) })
-            list.addView(row)
-            val line = View(this).apply { setBackgroundColor(Color.rgb(50, 85, 150)) }; list.addView(line, LinearLayout.LayoutParams(-1, dp(1)))
-        }
-        if (list.childCount == 0) list.addView(label("Додайте музику кнопкою «＋ Пісні»", 14f))
-        if (currentFolder != "Усі пісні" && currentFolder != "♥ Обрані") {
-            val folder = folders.find { it.name == currentFolder }
-            folder?.let { list.addView(button("Обкладинка папки: вибрати фото") { chooseCover(it.name) }, 0) }
-        }
-    }
-    private fun showFolderPicker(index: Int) {
-        val names = folders.map { it.name }.toTypedArray()
-        if (names.isEmpty()) { Toast.makeText(this, "Спочатку створіть папку", Toast.LENGTH_SHORT).show(); return }
-        AlertDialog.Builder(this).setTitle("Додати до папки").setItems(names) { _, which -> tracks[index].folder = names[which]; saveState(); render() }.show()
-    }
-    private fun startTrack(index: Int) {
+
+    private fun persistReadPermission(uri: Uri, flags: Int) {
+        if (flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0) return
         try {
-            player?.release(); current = index
-            player = MediaPlayer().apply { setDataSource(this@MainActivity, Uri.parse(tracks[index].uri)); setOnCompletionListener { next() }; prepare(); start() }
-            now.text = tracks[index].name; play.text = "Ⅱ"; disc.startAnimation(android.view.animation.RotateAnimation(0f, 360f, 1, .5f, 1, .5f).apply { duration = 5000; repeatCount = -1; interpolator = LinearInterpolator() })
-        } catch (e: Exception) { Toast.makeText(this, "Не вдалося відкрити аудіофайл", Toast.LENGTH_LONG).show() }
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: SecurityException) {
+            Log.w("MusicEnergy", "Provider did not allow persistent access to $uri", e)
+        } catch (e: UnsupportedOperationException) {
+            Log.w("MusicEnergy", "Provider does not support persistent access to $uri", e)
+        }
     }
-    private fun togglePlay() { if (player?.isPlaying == true) { player?.pause(); play.text = "▶"; disc.clearAnimation() } else if (player != null) { player?.start(); play.text = "Ⅱ" } else if (tracks.isNotEmpty()) startTrack(0) }
-    private fun previous() { if (tracks.isNotEmpty()) startTrack(if (current <= 0) tracks.lastIndex else current - 1) }
-    private fun next() { if (tracks.isNotEmpty()) startTrack(if (current < 0 || current >= tracks.lastIndex) 0 else current + 1) }
+
+    private fun displayName(uri: Uri): String {
+        var cursor: Cursor? = null
+        return try {
+            cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            if (cursor != null && cursor.moveToFirst()) {
+                cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
+            } else {
+                uri.lastPathSegment?.substringAfterLast('/') ?: "Музичний файл"
+            }
+        } catch (e: RuntimeException) {
+            Log.w("MusicEnergy", "Could not read audio file name for $uri", e)
+            uri.lastPathSegment?.substringAfterLast('/') ?: "Музичний файл"
+        } finally {
+            cursor?.close()
+        }
+    }
+
+    private fun addFolder() {
+        val input = EditText(this).apply {
+            hint = "Наприклад: Улюблені пісні"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Створити папку")
+            .setView(input)
+            .setPositiveButton("Створити") { _, _ ->
+                val name = input.text.toString().trim()
+                when {
+                    name.isEmpty() -> Toast.makeText(this, "Введіть назву папки", Toast.LENGTH_SHORT).show()
+                    folders.any { it.name.equals(name, ignoreCase = true) } ->
+                        Toast.makeText(this, "Така папка вже є", Toast.LENGTH_SHORT).show()
+                    else -> {
+                        folders.add(Folder(name))
+                        currentFolder = name
+                        saveState()
+                        render()
+                    }
+                }
+            }
+            .setNegativeButton("Скасувати", null)
+            .show()
+    }
+
+    private fun render() {
+        folderStrip.removeAllViews()
+        addFolderChip("Усі пісні", null)
+        addFolderChip("♥ Обране", FAVORITES)
+        folders.forEach { addFolderChip("♫ ${it.name}", it.name) }
+
+        selectedFolderTools.removeAllViews()
+        if (currentFolder != null && currentFolder != FAVORITES) {
+            val folder = folders.find { it.name == currentFolder }
+            if (folder != null) {
+                val changeCover = action("▧ Обкладинка", { chooseFolderCover(folder) }, navyLight, goldLight, 12f)
+                val remove = action("Видалити папку", { confirmDeleteFolder(folder) }, navyLight, Color.rgb(255, 130, 120), 12f)
+                selectedFolderTools.addView(changeCover)
+                selectedFolderTools.addView(remove, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+            }
+        }
+
+        songList.removeAllViews()
+        val visible = tracks.withIndex().filter { (_, track) ->
+            when (currentFolder) {
+                null -> true
+                FAVORITES -> track.favorite
+                else -> track.folder == currentFolder
+            }
+        }
+        if (visible.isEmpty()) {
+            val message = if (currentFolder == FAVORITES) {
+                "Тут будуть пісні, які ти додаси в обране."
+            } else {
+                "Додай пісні кнопкою «＋ Пісні» або створи папку."
+            }
+            songList.addView(
+                text(message, 14f, goldLight).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(22), dp(12), dp(22))
+                    background = background(navyLight, 16)
+                },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
+            )
+        }
+        visible.forEach { indexed -> songList.addView(trackRow(indexed.index, indexed.value)) }
+
+        currentTrack()?.let {
+            nowPlaying.text = it.name
+            disc.setCover(it.cover)
+        } ?: run {
+            nowPlaying.text = "Оберіть пісню"
+            disc.setCover(null)
+        }
+        updatePlaybackControls()
+    }
+
+    private fun addFolderChip(label: String, folder: String?) {
+        val chip = action(
+            label,
+            { currentFolder = folder; render() },
+            if (currentFolder == folder) gold else navyLight,
+            if (currentFolder == folder) navy else goldLight,
+            12f
+        )
+        chip.setPadding(dp(12), dp(8), dp(12), dp(8))
+        folderStrip.addView(chip, LinearLayout.LayoutParams(-2, -2).apply {
+            rightMargin = dp(7)
+            topMargin = dp(5)
+            bottomMargin = dp(5)
+        })
+        if (folder != null && folder != FAVORITES) {
+            chip.setOnLongClickListener {
+                folders.find { it.name == folder }?.let { showFolderMenu(it) }
+                true
+            }
+        }
+    }
+
+    private fun trackRow(index: Int, track: Track): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(9), dp(8), dp(7), dp(8))
+            background = background(navyLight, 15)
+        }
+        val cover = AlbumDiscView(this).apply {
+            setCover(track.cover)
+            rotation = 0f
+        }
+        row.addView(cover, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val title = text(track.name, 14f, Color.WHITE, true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setOnClickListener { startTrack(index) }
+        }
+        row.addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            leftMargin = dp(10)
+            rightMargin = dp(4)
+        })
+        row.addView(smallAction(if (track.favorite) "♥" else "♡", {
+            track.favorite = !track.favorite
+            saveState()
+            render()
+        }, if (track.favorite) gold else goldLight))
+        row.addView(smallAction("＋", { showFolderPicker(track) }, goldLight))
+        row.addView(smallAction("⋮", { showTrackMenu(track) }, goldLight))
+        row.setOnClickListener { startTrack(index) }
+        return row.apply {
+            val params = LinearLayout.LayoutParams(-1, -2)
+            params.topMargin = dp(6)
+            layoutParams = params
+        }
+    }
+
+    private fun smallAction(value: String, action: () -> Unit, color: Int): TextView =
+        text(value, 20f, color, true).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(37)
+            minHeight = dp(42)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+
+    private fun showFolderMenu(folder: Folder) {
+        AlertDialog.Builder(this)
+            .setTitle(folder.name)
+            .setItems(arrayOf("Змінити обкладинку", "Видалити папку")) { _, which ->
+                if (which == 0) chooseFolderCover(folder) else confirmDeleteFolder(folder)
+            }
+            .show()
+    }
+
+    private fun confirmDeleteFolder(folder: Folder) {
+        val songsInFolder = tracks.count { it.folder == folder.name }
+        AlertDialog.Builder(this)
+            .setTitle("Видалити папку «${folder.name}»?")
+            .setMessage("Пісень у папці: $songsInFolder. Вони залишаться у «Усі пісні», але будуть прибрані з папки.")
+            .setPositiveButton("Видалити папку") { _, _ ->
+                tracks.filter { it.folder == folder.name }.forEach { it.folder = "" }
+                folders.remove(folder)
+                if (currentFolder == folder.name) currentFolder = null
+                saveState()
+                render()
+            }
+            .setNegativeButton("Скасувати", null)
+            .show()
+    }
+
+    private fun showFolderPicker(track: Track) {
+        val names = arrayOf("Без папки") + folders.map { it.name }
+        AlertDialog.Builder(this)
+            .setTitle("Додати «${track.name}» у папку")
+            .setItems(names) { _, selected ->
+                track.folder = if (selected == 0) "" else names[selected]
+                saveState()
+                render()
+            }
+            .show()
+    }
+
+    private fun showTrackMenu(track: Track) {
+        AlertDialog.Builder(this)
+            .setTitle(track.name)
+            .setItems(arrayOf("Відтворити", "Обкладинка диска", "Додати в папку", "Поділитися через…", "Видалити пісню")) { _, which ->
+                when (which) {
+                    0 -> startTrack(tracks.indexOf(track))
+                    1 -> {
+                        coverTarget = "track:${track.uri}"
+                        chooseCover()
+                    }
+                    2 -> showFolderPicker(track)
+                    3 -> shareTrack(track)
+                    4 -> confirmDeleteTrack(track)
+                }
+            }
+            .show()
+    }
+
+    private fun confirmDeleteTrack(track: Track) {
+        AlertDialog.Builder(this)
+            .setTitle("Видалити пісню?")
+            .setMessage("«${track.name}» буде прибрана з MusicEnergy.UA. Оригінальний файл у телефоні не видаляється.")
+            .setPositiveButton("Видалити") { _, _ ->
+                if (currentUri == track.uri) stopPlayback()
+                tracks.remove(track)
+                saveState()
+                render()
+            }
+            .setNegativeButton("Скасувати", null)
+            .show()
+    }
+
+    private fun currentTrack(): Track? = tracks.find { it.uri == currentUri }
+
+    private fun startTrack(index: Int) {
+        if (index !in tracks.indices) return
+        val track = tracks[index]
+        try {
+            handler.removeCallbacks(progressUpdater)
+            player?.release()
+            player = null
+            currentUri = track.uri
+            disc.setCover(track.cover)
+            nowPlaying.text = track.name
+            progress.progress = 0
+            timeLabel.text = "0:00 / 0:00"
+            val nextPlayer = MediaPlayer()
+            player = nextPlayer
+            nextPlayer.setOnPreparedListener { media ->
+                media.start()
+                setPlaying(true)
+                handler.post(progressUpdater)
+            }
+            nextPlayer.setOnCompletionListener { next() }
+            nextPlayer.setOnErrorListener { _, what, extra ->
+                Log.e("MusicEnergy", "Playback error: what=$what extra=$extra")
+                stopPlayback()
+                Toast.makeText(this, "Не вдалося відтворити цю пісню", Toast.LENGTH_LONG).show()
+                true
+            }
+            nextPlayer.setDataSource(this, Uri.parse(track.uri))
+            nextPlayer.prepareAsync()
+            updatePlaybackControls()
+            saveState()
+        } catch (e: Exception) {
+            Log.e("MusicEnergy", "Could not start playback for ${track.uri}", e)
+            stopPlayback()
+            Toast.makeText(this, "Не вдалося відкрити аудіофайл", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun togglePlay() {
+        val active = player
+        try {
+            if (active?.isPlaying == true) {
+                active.pause()
+                handler.removeCallbacks(progressUpdater)
+                setPlaying(false)
+            } else if (active != null) {
+                active.start()
+                setPlaying(true)
+                handler.post(progressUpdater)
+            } else if (tracks.isNotEmpty()) {
+                val index = tracks.indexOfFirst { it.uri == currentUri }.takeIf { it >= 0 } ?: 0
+                startTrack(index)
+            } else {
+                chooseAudio()
+            }
+        } catch (e: IllegalStateException) {
+            Log.e("MusicEnergy", "Could not toggle playback", e)
+            Toast.makeText(this, "Не вдалося керувати відтворенням", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun setPlaying(playing: Boolean) {
+        playButton.text = if (playing) "Ⅱ" else "▶"
+        disc.setSpinning(playing)
+        spectrum.setPlaying(playing)
+    }
+
+    private fun updatePlaybackControls() {
+        val isPlaying = player?.isPlaying == true
+        playButton.text = if (isPlaying) "Ⅱ" else "▶"
+        disc.setSpinning(isPlaying)
+        spectrum.setPlaying(isPlaying)
+    }
+
+    private fun previous() {
+        val index = tracks.indexOfFirst { it.uri == currentUri }
+        if (tracks.isNotEmpty()) startTrack(if (index <= 0) tracks.lastIndex else index - 1)
+    }
+
+    private fun next() {
+        if (tracks.isEmpty()) {
+            stopPlayback()
+            return
+        }
+        val index = tracks.indexOfFirst { it.uri == currentUri }
+        startTrack(if (index < 0 || index >= tracks.lastIndex) 0 else index + 1)
+    }
+
+    private fun stopPlayback() {
+        handler.removeCallbacks(progressUpdater)
+        player?.release()
+        player = null
+        currentUri = null
+        progress.progress = 0
+        progress.max = 1
+        timeLabel.text = "0:00 / 0:00"
+        nowPlaying.text = "Оберіть пісню"
+        disc.setCover(null)
+        setPlaying(false)
+    }
+
     private fun shareCurrent() {
-        if (current < 0) { Toast.makeText(this, "Спочатку оберіть пісню", Toast.LENGTH_SHORT).show(); return }
-        val send = Intent(Intent.ACTION_SEND).apply { type = "audio/*"; putExtra(Intent.EXTRA_STREAM, Uri.parse(tracks[current].uri)); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        startActivity(Intent.createChooser(send, "Поділитися піснею"))
+        val track = currentTrack()
+        if (track == null) {
+            Toast.makeText(this, "Спочатку оберіть пісню", Toast.LENGTH_SHORT).show()
+            return
+        }
+        shareTrack(track)
     }
+
+    private fun shareTrack(track: Track) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "audio/*"
+            putExtra(Intent.EXTRA_STREAM, Uri.parse(track.uri))
+            putExtra(Intent.EXTRA_SUBJECT, track.name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(send, "Поділитися піснею через…"))
+    }
+
+    private fun formatTime(milliseconds: Int): String {
+        val totalSeconds = (milliseconds / 1000).coerceAtLeast(0)
+        return "${totalSeconds / 60}:${(totalSeconds % 60).toString().padStart(2, '0')}"
+    }
+
     private fun saveState() {
-        val a = JSONArray(); tracks.forEach { a.put(JSONObject().put("uri", it.uri).put("name", it.name).put("folder", it.folder).put("favorite", it.favorite)) }
-        val f = JSONArray(); folders.forEach { f.put(JSONObject().put("name", it.name).put("cover", it.cover)) }
-        getSharedPreferences("music", MODE_PRIVATE).edit().putString("tracks", a.toString()).putString("folders", f.toString()).apply()
+        val savedTracks = JSONArray()
+        tracks.forEach { track ->
+            savedTracks.put(
+                JSONObject()
+                    .put("uri", track.uri)
+                    .put("name", track.name)
+                    .put("folder", track.folder)
+                    .put("favorite", track.favorite)
+                    .put("cover", track.cover)
+            )
+        }
+        val savedFolders = JSONArray()
+        folders.forEach { folder ->
+            savedFolders.put(JSONObject().put("name", folder.name).put("cover", folder.cover))
+        }
+        getSharedPreferences("music", MODE_PRIVATE).edit()
+            .putString("tracks", savedTracks.toString())
+            .putString("folders", savedFolders.toString())
+            .apply()
     }
+
     private fun loadState() {
-        val p = getSharedPreferences("music", MODE_PRIVATE)
-        try { val a = JSONArray(p.getString("tracks", "[]")); for (i in 0 until a.length()) { val o = a.getJSONObject(i); tracks.add(Track(o.getString("uri"), o.getString("name"), o.optString("folder", "Усі пісні"), o.optBoolean("favorite"))) } } catch (_: Exception) {}
-        try { val a = JSONArray(p.getString("folders", "[]")); for (i in 0 until a.length()) { val o = a.getJSONObject(i); folders.add(Folder(o.getString("name"), o.optString("cover"))) } } catch (_: Exception) {}
+        val prefs = getSharedPreferences("music", MODE_PRIVATE)
+        try {
+            val savedTracks = JSONArray(prefs.getString("tracks", "[]"))
+            for (i in 0 until savedTracks.length()) {
+                val item = savedTracks.getJSONObject(i)
+                val savedFolder = item.optString("folder", "")
+                tracks.add(
+                    Track(
+                        item.getString("uri"),
+                        item.getString("name"),
+                        if (savedFolder == "Усі пісні") "" else savedFolder,
+                        item.optBoolean("favorite"),
+                        item.optString("cover", "")
+                    )
+                )
+            }
+        } catch (e: org.json.JSONException) {
+            Log.e("MusicEnergy", "Saved song list is invalid", e)
+        }
+        try {
+            val savedFolders = JSONArray(prefs.getString("folders", "[]"))
+            for (i in 0 until savedFolders.length()) {
+                val item = savedFolders.getJSONObject(i)
+                folders.add(Folder(item.getString("name"), item.optString("cover", "")))
+            }
+        } catch (e: org.json.JSONException) {
+            Log.e("MusicEnergy", "Saved folders are invalid", e)
+        }
     }
-    override fun onDestroy() { player?.release(); player = null; super.onDestroy() }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(progressUpdater)
+        player?.release()
+        player = null
+        super.onDestroy()
+    }
+
+    private class AlbumDiscView(activity: Activity) : View(activity) {
+        private val density = resources.displayMetrics.density
+        private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val coverPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * density
+            color = Color.argb(105, 255, 225, 125)
+        }
+        private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 195, 35) }
+        private val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 195, 35)
+            textAlign = Paint.Align.CENTER
+            textSize = 48f * density
+        }
+        private var bitmap: Bitmap? = null
+        private var bitmapShader: BitmapShader? = null
+        private var rotationAnimator: ObjectAnimator? = null
+
+        fun setCover(value: String?) {
+            bitmap = if (value.isNullOrBlank()) {
+                BitmapFactory.decodeResource(resources, R.drawable.music_disc)
+            } else {
+                decodeCover(value)
+            }
+            bitmapShader = bitmap?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+            invalidate()
+        }
+
+        fun setSpinning(spinning: Boolean) {
+            if (spinning && rotationAnimator == null) {
+                rotationAnimator = ObjectAnimator.ofFloat(this, View.ROTATION, 0f, 360f).apply {
+                    duration = 7000
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    start()
+                }
+            } else if (!spinning) {
+                rotationAnimator?.cancel()
+                rotationAnimator = null
+                rotation = 0f
+            }
+        }
+
+        private fun decodeCover(value: String): Bitmap? {
+            return try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(Uri.parse(value))?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                val sample = if (longest > 512) (longest / 512).coerceAtLeast(1) else 1
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                context.contentResolver.openInputStream(Uri.parse(value))?.use {
+                    BitmapFactory.decodeStream(it, null, options)
+                }
+            } catch (e: Exception) {
+                Log.w("MusicEnergy", "Could not load cover $value", e)
+                null
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val radius = min(width, height) * 0.48f
+            discPaint.color = Color.rgb(18, 35, 75)
+            canvas.drawCircle(cx, cy, radius, discPaint)
+            val coverRadius = radius * 0.78f
+            val source = bitmap
+            val shader = bitmapShader
+            if (source != null && shader != null) {
+                val scale = maxOf(coverRadius * 2 / source.width, coverRadius * 2 / source.height)
+                val dx = (coverRadius * 2 - source.width * scale) / 2f
+                val dy = (coverRadius * 2 - source.height * scale) / 2f
+                shader.setLocalMatrix(android.graphics.Matrix().apply {
+                    setScale(scale, scale)
+                    postTranslate(cx - coverRadius - dx, cy - coverRadius - dy)
+                })
+                coverPaint.shader = shader
+                canvas.drawCircle(cx, cy, coverRadius, coverPaint)
+                coverPaint.shader = null
+            } else {
+                discPaint.color = Color.rgb(16, 55, 127)
+                canvas.drawCircle(cx, cy, coverRadius, discPaint)
+                canvas.drawText("♫", cx, cy + placeholderPaint.textSize * 0.35f, placeholderPaint)
+            }
+            for (ring in 0..3) {
+                canvas.drawCircle(cx, cy, radius * (0.25f + ring * 0.14f), ringPaint)
+            }
+            canvas.drawCircle(cx, cy, radius * 0.12f, centerPaint)
+            discPaint.color = Color.rgb(67, 45, 10)
+            canvas.drawCircle(cx, cy, radius * 0.035f, discPaint)
+        }
+    }
+
+    private class SpectrumView(activity: Activity) : View(activity) {
+        private val bars = 24
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var phase = 0f
+        private var playing = false
+        private var animator: ValueAnimator? = null
+
+        fun setPlaying(value: Boolean) {
+            playing = value
+            if (playing && animator == null) {
+                animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 800
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    addUpdateListener {
+                        phase += 0.17f
+                        invalidate()
+                    }
+                    start()
+                }
+            } else if (!playing) {
+                animator?.cancel()
+                animator = null
+                invalidate()
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val gap = width * 0.012f
+            val barWidth = (width - gap * (bars - 1)) / bars
+            val maxHeight = height * 0.86f
+            for (i in 0 until bars) {
+                val wave = if (playing) {
+                    (0.22f + 0.78f * (0.5f + 0.5f * sin(phase + i * 0.63f) * (0.55f + 0.45f * sin(phase * 0.43f + i))))
+                } else {
+                    0.13f + 0.08f * (i % 3)
+                }
+                val barHeight = (maxHeight * wave).coerceAtLeast(height * 0.1f)
+                paint.color = Color.HSVToColor(floatArrayOf(i * 360f / bars, 0.88f, 1f))
+                val left = i * (barWidth + gap)
+                canvas.drawRoundRect(
+                    RectF(left, height - barHeight, left + barWidth, height.toFloat()),
+                    barWidth / 2f,
+                    barWidth / 2f,
+                    paint
+                )
+            }
+        }
+    }
+
+    companion object {
+        private const val FAVORITES = "__favorites__"
+    }
 }

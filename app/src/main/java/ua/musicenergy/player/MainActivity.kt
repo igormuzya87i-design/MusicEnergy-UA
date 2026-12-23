@@ -43,10 +43,12 @@ import kotlin.math.min
 import kotlin.math.sin
 
 class MainActivity : Activity() {
-    private val gold = Color.rgb(255, 195, 35)
-    private val goldLight = Color.rgb(255, 224, 120)
-    private val navy = Color.rgb(6, 25, 73)
-    private val navyLight = Color.rgb(15, 48, 112)
+    private val gold = Color.rgb(255, 191, 20)
+    private val goldLight = Color.rgb(123, 75, 0)
+    private val backgroundGold = Color.rgb(255, 199, 43)
+    private val surfaceGold = Color.rgb(255, 226, 131)
+    private val ink = Color.rgb(36, 27, 8)
+    private val deleteRed = Color.rgb(170, 25, 20)
     private val tracks = mutableListOf<Track>()
     private val folders = mutableListOf<Folder>()
     private var player: MediaPlayer? = null
@@ -54,6 +56,8 @@ class MainActivity : Activity() {
     private var currentFolder: String? = null
     private var coverTarget: String? = null
     private var seeking = false
+    private var shuffleEnabled = false
+    private var repeatEnabled = false
     private lateinit var content: LinearLayout
     private lateinit var nowPlaying: TextView
     private lateinit var disc: AlbumDiscView
@@ -95,8 +99,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = navy
-        window.navigationBarColor = navy
+        window.statusBarColor = Color.rgb(211, 147, 11)
+        window.navigationBarColor = Color.rgb(211, 147, 11)
         loadState()
         buildUi()
         render()
@@ -113,7 +117,7 @@ class MainActivity : Activity() {
     private fun text(
         value: String,
         size: Float,
-        color: Int = Color.WHITE,
+        color: Int = ink,
         bold: Boolean = false
     ): TextView = TextView(this).apply {
         text = value
@@ -140,7 +144,7 @@ class MainActivity : Activity() {
 
     private fun buildUi() {
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(navy)
+            setBackgroundColor(backgroundGold)
             clipToPadding = false
             setOnApplyWindowInsetsListener { view, insets ->
                 val topInset: Int
@@ -176,7 +180,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(-1, dp(220))
         )
         content.addView(
-            text("ТВОЯ МУЗИКА • ТВОЇ ПРАВИЛА", 12f, goldLight, true).apply {
+            text("ТВОЯ МУЗИКА • ТВОЇ ПРАВИЛА", 12f, ink, true).apply {
                 gravity = Gravity.CENTER
                 letterSpacing = 0.12f
             },
@@ -190,13 +194,13 @@ class MainActivity : Activity() {
                 topMargin = dp(15)
             }
         )
-        nowPlaying = text("Оберіть пісню", 17f, Color.WHITE, true).apply {
+        nowPlaying = text("Оберіть пісню", 17f, ink, true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(4), dp(8), dp(4), dp(3))
         }
         content.addView(nowPlaying, LinearLayout.LayoutParams(-1, -2))
         content.addView(
-            action("＋ ДОДАТИ ОБКЛАДИНКУ", { chooseCoverForCurrentTrack() }, navyLight, goldLight, 12f),
+            action("＋ ДОДАТИ ОБКЛАДИНКУ", { chooseCoverForCurrentTrack() }, surfaceGold, ink, 12f),
             LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(7) }
         )
 
@@ -212,17 +216,17 @@ class MainActivity : Activity() {
         val playerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = background(navyLight, 18)
+            background = background(Color.rgb(236, 168, 8), 18)
         }
         val timeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        timeLabel = text("0:00 / 0:00", 11f, goldLight)
+        timeLabel = text("0:00 / 0:00", 11f, ink)
         timeRow.addView(timeLabel, LinearLayout.LayoutParams(dp(78), -2))
         progress = SeekBar(this).apply {
-            progressTintList = android.content.res.ColorStateList.valueOf(gold)
-            thumbTintList = android.content.res.ColorStateList.valueOf(goldLight)
+            progressTintList = android.content.res.ColorStateList.valueOf(ink)
+            thumbTintList = android.content.res.ColorStateList.valueOf(ink)
             max = 1
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onStartTrackingTouch(seekBar: SeekBar) {
@@ -246,15 +250,26 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        controls.addView(action("⏮", { previous() }, navy, goldLight, 21f))
+        fun playerControl(label: String, description: String, callback: () -> Unit) =
+            action(label, callback, gold, ink, 18f).apply {
+                contentDescription = description
+                setPadding(dp(5), dp(7), dp(5), dp(7))
+            }
+        controls.addView(playerControl("⤨", "Випадковий порядок") {
+            shuffleEnabled = !shuffleEnabled
+            Toast.makeText(this, if (shuffleEnabled) "Випадковий порядок увімкнено" else "Звичайний порядок", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(dp(39), dp(46)))
+        controls.addView(playerControl("⏮", "Попередня пісня", { previous() }), LinearLayout.LayoutParams(dp(39), dp(46)))
         controls.addView(
-            action("▶", { togglePlay() }, gold, navy, 21f).also { playButton = it },
-            LinearLayout.LayoutParams(dp(62), dp(52)).apply { leftMargin = dp(15); rightMargin = dp(15) }
+            playerControl("▶", "Відтворити або призупинити", { togglePlay() }).also { playButton = it },
+            LinearLayout.LayoutParams(dp(54), dp(52)).apply { leftMargin = dp(4); rightMargin = dp(4) }
         )
-        controls.addView(action("⏭", { next() }, navy, goldLight, 21f))
-        controls.addView(action("↗", { shareCurrent() }, navy, goldLight, 21f).apply {
-            contentDescription = "Поділитися піснею"
-        })
+        controls.addView(playerControl("＋", "Додати пісні", { chooseAudio() }), LinearLayout.LayoutParams(dp(39), dp(46)))
+        controls.addView(playerControl("⏭", "Наступна пісня", { next() }), LinearLayout.LayoutParams(dp(39), dp(46)))
+        controls.addView(playerControl("↻", "Повторювати пісню", {
+            repeatEnabled = !repeatEnabled
+            Toast.makeText(this, if (repeatEnabled) "Повтор увімкнено" else "Повтор вимкнено", Toast.LENGTH_SHORT).show()
+        }), LinearLayout.LayoutParams(dp(39), dp(46)))
         playerCard.addView(controls)
         content.addView(
             playerCard,
@@ -267,10 +282,10 @@ class MainActivity : Activity() {
             setPadding(0, dp(17), 0, dp(8))
         }
         libraryHeading.addView(
-            text("МОЯ МУЗИКА", 17f, gold, true),
+            text("МОЯ МУЗИКА", 17f, ink, true),
             LinearLayout.LayoutParams(0, -2, 1f)
         )
-        libraryHeading.addView(action("＋ Пісні", { chooseAudio() }, gold, navy, 13f))
+        libraryHeading.addView(action("＋ Додати пісні", { chooseAudio() }, gold, ink, 13f))
         content.addView(libraryHeading, LinearLayout.LayoutParams(-1, -2))
 
         val folderActions = LinearLayout(this).apply {
@@ -278,7 +293,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         folderActions.addView(
-            action("＋ Нова папка", { addFolder() }, navyLight, goldLight, 13f)
+            action("＋ Нова папка", { addFolder() }, surfaceGold, ink, 13f)
         )
         content.addView(folderActions, LinearLayout.LayoutParams(-1, -2))
         val folderScroll = HorizontalScrollView(this).apply {
@@ -315,7 +330,12 @@ class MainActivity : Activity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        startActivityForResult(intent, pickAudio)
+        try {
+            startActivityForResult(Intent.createChooser(intent, "Обери пісні"), pickAudio)
+        } catch (e: android.content.ActivityNotFoundException) {
+            Log.e("MusicEnergy", "No Android file picker is available", e)
+            Toast.makeText(this, "Не вдалося відкрити вибір музики", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun chooseCoverForCurrentTrack() {
@@ -344,23 +364,42 @@ class MainActivity : Activity() {
     @Deprecated("Use Activity Result APIs in a future update")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK || data == null) return
+        if (resultCode != RESULT_OK) return
+        if (data == null) {
+            if (requestCode == pickAudio) {
+                Toast.makeText(this, "Не вдалося отримати вибрані пісні", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         if (requestCode == pickAudio) {
             val selected = mutableListOf<Uri>()
             data.clipData?.let { clip ->
                 for (i in 0 until clip.itemCount) selected.add(clip.getItemAt(i).uri)
             }
             data.data?.let { if (selected.isEmpty()) selected.add(it) }
+            val destinationFolder = currentFolder?.takeIf { folder ->
+                folder != FAVORITES && folders.any { it.name == folder }
+            } ?: ""
+            var addedCount = 0
             selected.forEach { uri ->
                 persistReadPermission(uri, data.flags)
                 val value = uri.toString()
                 if (tracks.none { it.uri == value }) {
-                    tracks.add(Track(value, displayName(uri)))
+                    tracks.add(Track(value, displayName(uri), folder = destinationFolder))
+                    addedCount += 1
                 }
             }
+            if (selected.isEmpty()) {
+                Toast.makeText(this, "Не вибрано жодної пісні", Toast.LENGTH_SHORT).show()
+            }
+            if (currentFolder == FAVORITES) currentFolder = null
             saveState()
             render()
-            Toast.makeText(this, "Додано пісень: ${selected.size}", Toast.LENGTH_SHORT).show()
+            if (addedCount > 0) {
+                Toast.makeText(this, "Додано пісень: $addedCount", Toast.LENGTH_SHORT).show()
+            } else if (selected.isNotEmpty()) {
+                Toast.makeText(this, "Ці пісні вже є у списку", Toast.LENGTH_SHORT).show()
+            }
         } else if (requestCode == pickCover) {
             val uri = data.data ?: return
             persistReadPermission(uri, data.flags)
@@ -448,8 +487,8 @@ class MainActivity : Activity() {
         if (currentFolder != null && currentFolder != FAVORITES) {
             val folder = folders.find { it.name == currentFolder }
             if (folder != null) {
-                val changeCover = action("▧ Обкладинка", { chooseFolderCover(folder) }, navyLight, goldLight, 12f)
-                val remove = action("Видалити папку", { confirmDeleteFolder(folder) }, navyLight, Color.rgb(255, 130, 120), 12f)
+                val changeCover = action("▧ Обкладинка", { chooseFolderCover(folder) }, surfaceGold, ink, 12f)
+                val remove = action("Видалити папку", { confirmDeleteFolder(folder) }, surfaceGold, deleteRed, 12f)
                 selectedFolderTools.addView(changeCover)
                 selectedFolderTools.addView(remove, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
             }
@@ -470,10 +509,10 @@ class MainActivity : Activity() {
                 "Додай пісні кнопкою «＋ Пісні» або створи папку."
             }
             songList.addView(
-                text(message, 14f, goldLight).apply {
+                text(message, 14f, ink).apply {
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(22), dp(12), dp(22))
-                    background = background(navyLight, 16)
+                    background = background(surfaceGold, 16)
                 },
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
             )
@@ -494,18 +533,31 @@ class MainActivity : Activity() {
         val chip = action(
             label,
             { currentFolder = folder; render() },
-            if (currentFolder == folder) gold else navyLight,
-            if (currentFolder == folder) navy else goldLight,
+            if (currentFolder == folder) gold else surfaceGold,
+            ink,
             12f
         )
-        chip.setPadding(dp(12), dp(8), dp(12), dp(8))
-        folderStrip.addView(chip, LinearLayout.LayoutParams(-2, -2).apply {
+        chip.setPadding(dp(10), dp(8), dp(10), dp(8))
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        item.addView(chip, LinearLayout.LayoutParams(-2, -2))
+        if (folder != null && folder != FAVORITES) {
+            item.addView(
+                smallAction("×", {
+                    folders.find { it.name == folder }?.let { confirmDeleteFolder(it) }
+                }, deleteRed),
+                LinearLayout.LayoutParams(dp(36), dp(42))
+            )
+        }
+        folderStrip.addView(item, LinearLayout.LayoutParams(-2, -2).apply {
             rightMargin = dp(7)
             topMargin = dp(5)
             bottomMargin = dp(5)
         })
         if (folder != null && folder != FAVORITES) {
-            chip.setOnLongClickListener {
+            item.setOnLongClickListener {
                 folders.find { it.name == folder }?.let { showFolderMenu(it) }
                 true
             }
@@ -517,14 +569,14 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(9), dp(8), dp(7), dp(8))
-            background = background(navyLight, 15)
+            background = background(surfaceGold, 15)
         }
         val cover = AlbumDiscView(this).apply {
             setCover(track.cover)
             rotation = 0f
         }
         row.addView(cover, LinearLayout.LayoutParams(dp(44), dp(44)))
-        val title = text(track.name, 14f, Color.WHITE, true).apply {
+        val title = text(track.name, 14f, ink, true).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             setOnClickListener { startTrack(index) }
@@ -537,9 +589,10 @@ class MainActivity : Activity() {
             track.favorite = !track.favorite
             saveState()
             render()
-        }, if (track.favorite) gold else goldLight))
-        row.addView(smallAction("＋", { showFolderPicker(track) }, goldLight))
-        row.addView(smallAction("⋮", { showTrackMenu(track) }, goldLight))
+        }, if (track.favorite) goldLight else ink))
+        row.addView(smallAction("＋", { showFolderPicker(track) }, ink))
+        row.addView(smallAction("⋮", { showTrackMenu(track) }, ink))
+        row.addView(smallAction("×", { confirmDeleteTrack(track) }, deleteRed))
         row.setOnClickListener { startTrack(index) }
         return row.apply {
             val params = LinearLayout.LayoutParams(-1, -2)
@@ -648,7 +701,10 @@ class MainActivity : Activity() {
                 setPlaying(true)
                 handler.post(progressUpdater)
             }
-            nextPlayer.setOnCompletionListener { next() }
+            nextPlayer.setOnCompletionListener {
+                if (repeatEnabled) startTrack(tracks.indexOfFirst { it.uri == track.uri })
+                else next()
+            }
             nextPlayer.setOnErrorListener { _, what, extra ->
                 Log.e("MusicEnergy", "Playback error: what=$what extra=$extra")
                 stopPlayback()
@@ -704,7 +760,12 @@ class MainActivity : Activity() {
 
     private fun previous() {
         val index = tracks.indexOfFirst { it.uri == currentUri }
-        if (tracks.isNotEmpty()) startTrack(if (index <= 0) tracks.lastIndex else index - 1)
+        if (tracks.isEmpty()) return
+        if (shuffleEnabled && tracks.size > 1) {
+            startTrack((tracks.indices.filter { it != index }).random())
+        } else {
+            startTrack(if (index <= 0) tracks.lastIndex else index - 1)
+        }
     }
 
     private fun next() {
@@ -713,7 +774,11 @@ class MainActivity : Activity() {
             return
         }
         val index = tracks.indexOfFirst { it.uri == currentUri }
-        startTrack(if (index < 0 || index >= tracks.lastIndex) 0 else index + 1)
+        if (shuffleEnabled && tracks.size > 1) {
+            startTrack((tracks.indices.filter { it != index }).random())
+        } else {
+            startTrack(if (index < 0 || index >= tracks.lastIndex) 0 else index + 1)
+        }
     }
 
     private fun stopPlayback() {

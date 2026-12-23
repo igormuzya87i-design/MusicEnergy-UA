@@ -11,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -24,6 +25,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Log
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -43,10 +45,10 @@ import kotlin.math.min
 import kotlin.math.sin
 
 class MainActivity : Activity() {
-    private val gold = Color.rgb(255, 191, 20)
-    private val goldLight = Color.rgb(123, 75, 0)
-    private val backgroundGold = Color.rgb(255, 199, 43)
-    private val surfaceGold = Color.rgb(255, 226, 131)
+    private val gold = Color.rgb(212, 175, 55)
+    private val goldLight = Color.rgb(123, 92, 28)
+    private val backgroundGold = Color.rgb(212, 175, 55)
+    private val surfaceGold = Color.rgb(238, 220, 166)
     private val ink = Color.rgb(36, 27, 8)
     private val deleteRed = Color.rgb(170, 25, 20)
     private val tracks = mutableListOf<Track>()
@@ -65,6 +67,7 @@ class MainActivity : Activity() {
     private lateinit var progress: SeekBar
     private lateinit var timeLabel: TextView
     private lateinit var spectrum: SpectrumView
+    private lateinit var mainScroll: ScrollView
     private val handler = Handler(Looper.getMainLooper())
     private val pickAudio = 10
     private val pickCover = 11
@@ -99,8 +102,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(211, 147, 11)
-        window.navigationBarColor = Color.rgb(211, 147, 11)
+        window.statusBarColor = Color.rgb(153, 117, 34)
+        window.navigationBarColor = Color.rgb(153, 117, 34)
         loadState()
         buildUi()
         render()
@@ -177,26 +180,26 @@ class MainActivity : Activity() {
         }
         content.addView(
             banner,
-            LinearLayout.LayoutParams(-1, dp(220))
+            LinearLayout.LayoutParams(-1, dp(190))
         )
         content.addView(
             text("ТВОЯ МУЗИКА • ТВОЇ ПРАВИЛА", 12f, ink, true).apply {
                 gravity = Gravity.CENTER
                 letterSpacing = 0.12f
             },
-            LinearLayout.LayoutParams(-1, dp(30))
+            LinearLayout.LayoutParams(-1, dp(24))
         )
 
         disc = AlbumDiscView(this)
         content.addView(
             disc,
-            LinearLayout.LayoutParams(dp(190), dp(190)).apply {
-                topMargin = dp(15)
+            LinearLayout.LayoutParams(dp(150), dp(150)).apply {
+                topMargin = dp(8)
             }
         )
         nowPlaying = text("Оберіть пісню", 17f, ink, true).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(4), dp(8), dp(4), dp(3))
+            setPadding(dp(4), dp(5), dp(4), dp(2))
         }
         content.addView(nowPlaying, LinearLayout.LayoutParams(-1, -2))
         content.addView(
@@ -207,8 +210,8 @@ class MainActivity : Activity() {
         spectrum = SpectrumView(this)
         content.addView(
             spectrum,
-            LinearLayout.LayoutParams(-1, dp(54)).apply {
-                topMargin = dp(8)
+            LinearLayout.LayoutParams(-1, dp(42)).apply {
+                topMargin = dp(5)
                 bottomMargin = dp(2)
             }
         )
@@ -216,7 +219,7 @@ class MainActivity : Activity() {
         val playerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = background(Color.rgb(236, 168, 8), 18)
+            background = background(Color.rgb(176, 137, 40), 18)
         }
         val timeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -279,7 +282,7 @@ class MainActivity : Activity() {
         val libraryHeading = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(17), 0, dp(8))
+            setPadding(0, dp(8), 0, dp(5))
         }
         libraryHeading.addView(
             text("МОЯ МУЗИКА", 17f, ink, true),
@@ -317,6 +320,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(5), 0, dp(18))
         }
         content.addView(songList, LinearLayout.LayoutParams(-1, -2))
+        mainScroll = scroll
         setContentView(scroll)
     }
 
@@ -364,7 +368,10 @@ class MainActivity : Activity() {
     @Deprecated("Use Activity Result APIs in a future update")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) {
+            if (requestCode == pickCover) scrollToFolderSection()
+            return
+        }
         if (data == null) {
             if (requestCode == pickAudio) {
                 Toast.makeText(this, "Не вдалося отримати вибрані пісні", Toast.LENGTH_LONG).show()
@@ -470,6 +477,8 @@ class MainActivity : Activity() {
                         currentFolder = name
                         saveState()
                         render()
+                        scrollToFolderSection()
+                        chooseFolderCover(folders.last())
                     }
                 }
             }
@@ -478,6 +487,7 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        val oldScrollY = mainScroll.scrollY
         folderStrip.removeAllViews()
         addFolderChip("Усі пісні", null)
         addFolderChip("♥ Обране", FAVORITES)
@@ -487,10 +497,33 @@ class MainActivity : Activity() {
         if (currentFolder != null && currentFolder != FAVORITES) {
             val folder = folders.find { it.name == currentFolder }
             if (folder != null) {
-                val changeCover = action("▧ Обкладинка", { chooseFolderCover(folder) }, surfaceGold, ink, 12f)
-                val remove = action("Видалити папку", { confirmDeleteFolder(folder) }, surfaceGold, deleteRed, 12f)
-                selectedFolderTools.addView(changeCover)
-                selectedFolderTools.addView(remove, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+                selectedFolderTools.addView(
+                    text("ПАПКА: ${folder.name}", 14f, ink, true),
+                    LinearLayout.LayoutParams(-1, dp(34))
+                )
+                val folderButtons = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                folderButtons.addView(action("＋ Додати пісні", { chooseAudio() }, gold, ink, 12f))
+                folderButtons.addView(
+                    action("▧ Фото папки", { chooseFolderCover(folder) }, surfaceGold, ink, 12f),
+                    LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) }
+                )
+                folderButtons.addView(
+                    action("×", { confirmDeleteFolder(folder) }, surfaceGold, deleteRed, 17f),
+                    LinearLayout.LayoutParams(dp(42), dp(42)).apply { leftMargin = dp(6) }
+                )
+                selectedFolderTools.addView(folderButtons)
+            }
+        }
+
+        private fun scrollToFolderSection() {
+            mainScroll.post {
+                val rect = Rect()
+                folderStrip.getDrawingRect(rect)
+                mainScroll.offsetDescendantRectToMyCoords(folderStrip, rect)
+                mainScroll.smoothScrollTo(0, rect.top.coerceAtLeast(0))
             }
         }
 
@@ -505,6 +538,8 @@ class MainActivity : Activity() {
         if (visible.isEmpty()) {
             val message = if (currentFolder == FAVORITES) {
                 "Тут будуть пісні, які ти додаси в обране."
+            } else if (currentFolder != null) {
+                "Папка поки порожня. Додай пісні кнопкою вище."
             } else {
                 "Додай пісні кнопкою «＋ Пісні» або створи папку."
             }
@@ -527,6 +562,10 @@ class MainActivity : Activity() {
             disc.setCover(null)
         }
         updatePlaybackControls()
+        mainScroll.post {
+            val contentHeight = mainScroll.getChildAt(0)?.height ?: 0
+            mainScroll.scrollTo(0, oldScrollY.coerceAtMost((contentHeight - mainScroll.height).coerceAtLeast(0)))
+        }
     }
 
     private fun addFolderChip(label: String, folder: String?) {
@@ -541,6 +580,14 @@ class MainActivity : Activity() {
         val item = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+        }
+        val folderInfo = folders.find { it.name == folder }
+        if (folderInfo != null) {
+            val cover = AlbumDiscView(this).apply { setCover(folderInfo.cover) }
+            item.addView(cover, LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                leftMargin = dp(4)
+                rightMargin = dp(4)
+            })
         }
         item.addView(chip, LinearLayout.LayoutParams(-2, -2))
         if (folder != null && folder != FAVORITES) {
@@ -887,9 +934,9 @@ class MainActivity : Activity() {
             strokeWidth = 2f * density
             color = Color.argb(105, 255, 225, 125)
         }
-        private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 195, 35) }
+        private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(212, 175, 55) }
         private val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(255, 195, 35)
+            color = Color.rgb(212, 175, 55)
             textAlign = Paint.Align.CENTER
             textSize = 48f * density
         }
@@ -898,10 +945,19 @@ class MainActivity : Activity() {
         private var rotationAnimator: ObjectAnimator? = null
 
         fun setCover(value: String?) {
-            bitmap = if (value.isNullOrBlank()) {
-                BitmapFactory.decodeResource(resources, R.drawable.music_disc)
-            } else {
-                decodeCover(value)
+            val key = value?.takeIf { it.isNotBlank() } ?: DEFAULT_COVER_KEY
+            bitmap = CoverCache.get(key) ?: run {
+                val loaded = if (key == DEFAULT_COVER_KEY) {
+                    BitmapFactory.decodeResource(
+                        resources,
+                        R.drawable.music_disc,
+                        BitmapFactory.Options().apply { inSampleSize = 4 }
+                    )
+                } else {
+                    decodeCover(key)
+                }
+                if (loaded != null) CoverCache.put(key, loaded)
+                loaded
             }
             bitmapShader = bitmap?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
             invalidate()
@@ -929,7 +985,8 @@ class MainActivity : Activity() {
                     BitmapFactory.decodeStream(it, null, bounds)
                 }
                 val longest = maxOf(bounds.outWidth, bounds.outHeight)
-                val sample = if (longest > 512) (longest / 512).coerceAtLeast(1) else 1
+                var sample = 1
+                while (longest / sample > 512) sample *= 2
                 val options = BitmapFactory.Options().apply { inSampleSize = sample }
                 context.contentResolver.openInputStream(Uri.parse(value))?.use {
                     BitmapFactory.decodeStream(it, null, options)
@@ -945,7 +1002,7 @@ class MainActivity : Activity() {
             val cx = width / 2f
             val cy = height / 2f
             val radius = min(width, height) * 0.48f
-            discPaint.color = Color.rgb(18, 35, 75)
+            discPaint.color = Color.rgb(66, 49, 16)
             canvas.drawCircle(cx, cy, radius, discPaint)
             val coverRadius = radius * 0.78f
             val source = bitmap
@@ -962,7 +1019,7 @@ class MainActivity : Activity() {
                 canvas.drawCircle(cx, cy, coverRadius, coverPaint)
                 coverPaint.shader = null
             } else {
-                discPaint.color = Color.rgb(16, 55, 127)
+                discPaint.color = Color.rgb(113, 85, 25)
                 canvas.drawCircle(cx, cy, coverRadius, discPaint)
                 canvas.drawText("♫", cx, cy + placeholderPaint.textSize * 0.35f, placeholderPaint)
             }
@@ -1028,5 +1085,15 @@ class MainActivity : Activity() {
 
     companion object {
         private const val FAVORITES = "__favorites__"
+        private const val DEFAULT_COVER_KEY = "__default_musicenergy_cover__"
+
+        private object CoverCache {
+            private val cache = object : LruCache<String, Bitmap>(8 * 1024) {
+                override fun sizeOf(key: String, bitmap: Bitmap): Int = bitmap.byteCount / 1024
+            }
+
+            fun get(key: String): Bitmap? = cache.get(key)
+            fun put(key: String, bitmap: Bitmap) = cache.put(key, bitmap)
+        }
     }
 }

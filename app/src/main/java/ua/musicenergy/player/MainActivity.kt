@@ -518,15 +518,6 @@ class MainActivity : Activity() {
             }
         }
 
-        private fun scrollToFolderSection() {
-            mainScroll.post {
-                val rect = Rect()
-                folderStrip.getDrawingRect(rect)
-                mainScroll.offsetDescendantRectToMyCoords(folderStrip, rect)
-                mainScroll.smoothScrollTo(0, rect.top.coerceAtLeast(0))
-            }
-        }
-
         songList.removeAllViews()
         val visible = tracks.withIndex().filter { (_, track) ->
             when (currentFolder) {
@@ -565,6 +556,15 @@ class MainActivity : Activity() {
         mainScroll.post {
             val contentHeight = mainScroll.getChildAt(0)?.height ?: 0
             mainScroll.scrollTo(0, oldScrollY.coerceAtMost((contentHeight - mainScroll.height).coerceAtLeast(0)))
+        }
+    }
+
+    private fun scrollToFolderSection() {
+        mainScroll.post {
+            val rect = Rect()
+            folderStrip.getDrawingRect(rect)
+            mainScroll.offsetDescendantRectToMyCoords(folderStrip, rect)
+            mainScroll.smoothScrollTo(0, rect.top.coerceAtLeast(0))
         }
     }
 

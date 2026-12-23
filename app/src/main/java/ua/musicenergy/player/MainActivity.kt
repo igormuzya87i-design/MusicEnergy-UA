@@ -1034,6 +1034,17 @@ class MainActivity : Activity() {
 
     private class SpectrumView(activity: Activity) : View(activity) {
         private val bars = 24
+        private val segments = 8
+        private val segmentColors = intArrayOf(
+            Color.rgb(255, 75, 55),
+            Color.rgb(255, 133, 45),
+            Color.rgb(255, 194, 55),
+            Color.rgb(184, 220, 55),
+            Color.rgb(72, 205, 118),
+            Color.rgb(40, 190, 205),
+            Color.rgb(62, 132, 245),
+            Color.rgb(173, 82, 225)
+        )
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var phase = 0f
         private var playing = false
@@ -1047,7 +1058,7 @@ class MainActivity : Activity() {
                     repeatCount = ValueAnimator.INFINITE
                     interpolator = LinearInterpolator()
                     addUpdateListener {
-                        phase += 0.17f
+                        phase += 0.12f
                         invalidate()
                     }
                     start()
@@ -1061,24 +1072,31 @@ class MainActivity : Activity() {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val gap = width * 0.012f
-            val barWidth = (width - gap * (bars - 1)) / bars
-            val maxHeight = height * 0.86f
+            val barGap = width * 0.012f
+            val barWidth = (width - barGap * (bars - 1)) / bars
+            val maxHeight = height * 0.9f
+            val segmentGap = height * 0.035f
+            val segmentHeight = (maxHeight - segmentGap * (segments - 1)) / segments
             for (i in 0 until bars) {
-                val wave = if (playing) {
-                    (0.22f + 0.78f * (0.5f + 0.5f * sin(phase + i * 0.63f) * (0.55f + 0.45f * sin(phase * 0.43f + i))))
+                val activeSegments = if (playing) {
+                    val lowWave = 0.5f + 0.5f * sin(phase + i * 0.58f)
+                    val highWave = 0.5f + 0.5f * sin(phase * 1.7f + i * 1.05f)
+                    (1 + ((segments - 1) * (0.62f * lowWave + 0.38f * highWave))).toInt()
                 } else {
-                    0.13f + 0.08f * (i % 3)
+                    1 + (i % 3)
                 }
-                val barHeight = (maxHeight * wave).coerceAtLeast(height * 0.1f)
-                paint.color = Color.HSVToColor(floatArrayOf(i * 360f / bars, 0.88f, 1f))
-                val left = i * (barWidth + gap)
-                canvas.drawRoundRect(
-                    RectF(left, height - barHeight, left + barWidth, height.toFloat()),
-                    barWidth / 2f,
-                    barWidth / 2f,
-                    paint
-                )
+                val left = i * (barWidth + barGap)
+                for (segment in 0 until activeSegments.coerceAtMost(segments)) {
+                    val bottom = height - segment * (segmentHeight + segmentGap)
+                    val top = bottom - segmentHeight
+                    paint.color = segmentColors[segment]
+                    canvas.drawRoundRect(
+                        RectF(left, top, left + barWidth, bottom),
+                        barWidth / 2f,
+                        barWidth / 2f,
+                        paint
+                    )
+                }
             }
         }
     }

@@ -54,6 +54,10 @@ class MainActivity : Activity() {
     private val tracks = mutableListOf<Track>()
     private val folders = mutableListOf<Folder>()
     private var player: MediaPlayer? = null
+    private var playerPrepared = false
+    private var trackGeneration = 0
+    
+    
     private var currentUri: String? = null
     private var currentFolder: String? = null
     private var coverTarget: String? = null
@@ -258,9 +262,10 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         fun playerControl(label: String, description: String, callback: () -> Unit) =
-            action(label, callback, gold, ink, 18f).apply {
+            action(label, callback, surfaceGold, goldLight, 18f).apply {
                 contentDescription = description
                 setPadding(dp(5), dp(7), dp(5), dp(7))
+                background = background(surfaceGold, 14).apply { setStroke(dp(1), gold) }
             }
         controls.addView(playerControl("⤨", "Випадковий порядок") {
             shuffleEnabled = !shuffleEnabled
@@ -806,9 +811,11 @@ class MainActivity : Activity() {
 
     private fun startTrack(index: Int) {
         if (index !in tracks.indices) return
+        val generation = ++trackGeneration
         val track = tracks[index]
         try {
             handler.removeCallbacks(progressUpdater)
+            playerPrepared = false
             player?.release()
             player = null
             currentUri = track.uri
@@ -819,20 +826,37 @@ class MainActivity : Activity() {
             val nextPlayer = MediaPlayer()
             player = nextPlayer
             nextPlayer.setOnPreparedListener { media ->
-                media.start()
+    if (generation != trackGeneration || media !== player) {
+        media.release()
+        return@setOnPreparedListener
+    }
+    playerPrepared = true
+    media.start()
+            
                 setPlaying(true)
                 handler.post(progressUpdater)
             }
             nextPlayer.setOnCompletionListener {
+    if (generation == trackGeneration && nextPlayer === player) {
                 if (repeatEnabled) startTrack(tracks.indexOfFirst { it.uri == track.uri })
-                else next()
-            }
+else next()
+}
+}
+                
+            
             nextPlayer.setOnErrorListener { _, what, extra ->
-                Log.e("MusicEnergy", "Playback error: what=$what extra=$extra")
-                stopPlayback()
-                Toast.makeText(this, "Не вдалося відтворити цю пісню", Toast.LENGTH_LONG).show()
-                true
-            }
+    if (generation == trackGeneration && nextPlayer === player) {
+        Log.e("MusicEnergy", "Playback error: what=$what extra=$extra")
+        stopPlayback()
+        Toast.makeText(this, "Не вдалося відтворити цю пісню", Toast.LENGTH_LONG).show()
+    }
+    true
+}
+                
+                
+                
+                
+            
             nextPlayer.setDataSource(this, Uri.parse(track.uri))
             nextPlayer.prepareAsync()
             updatePlaybackControls()
@@ -852,6 +876,10 @@ class MainActivity : Activity() {
                 handler.removeCallbacks(progressUpdater)
                 setPlaying(false)
             } else if (active != null) {
+                    if (!playerPrepared) {
+        Toast.makeText(this, "Пісня ще завантажується, зачекай", Toast.LENGTH_SHORT).show()
+        return
+    }
                 active.start()
                 setPlaying(true)
                 handler.post(progressUpdater)
@@ -906,6 +934,8 @@ class MainActivity : Activity() {
 
     private fun stopPlayback() {
         handler.removeCallbacks(progressUpdater)
+        trackGeneration++
+        playerPrepared = false
         player?.release()
         player = null
         currentUri = null
